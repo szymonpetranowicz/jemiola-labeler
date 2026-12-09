@@ -187,26 +187,122 @@ i aktualizacje. Do potwierdzenia pomiarem prawdziwej sesji.
 Obrazy Dockera zajmują ok. 361 MiB (Label Studio) i 113 MiB (Postgres).
 Miejsce na dysku rośnie głównie ze zdjęciami w `files/`.
 
-## Hosting publiczny
+## Wdrożenie na serwer (VPS)
 
-1. Serwer z Dockerem, domena wskazująca na jego IP, otwarte porty 80 i 443.
-2. W `.env`: `DOMAIN=labeler.twoja-domena.pl`,
-   `LABEL_STUDIO_HOST=https://labeler.twoja-domena.pl`, mocne hasła.
-3. `scripts/start.sh public`: Caddy sam pobierze certyfikat Let's Encrypt.
-   Label Studio słucha wtedy nadal tylko na 127.0.0.1, a z zewnątrz ruch
-   przechodzi przez Caddy.
+Założenia: VPS z Ubuntu/Debianem i dostępem SSH, domena albo subdomena,
+której DNS ustawiasz sam (np. w panelu MyDevil). Bez SAM: wystarczy 1 vCPU
+i 1–2 GB RAM (pomiary wyżej), z kilkoma GB dysku plus miejsce na zdjęcia.
 
-Profil `public` nie był jeszcze uruchamiany na prawdziwej domenie.
+### 1. DNS
 
-## Kopia zapasowa
+W panelu domeny dodaj rekord **A** dla subdomeny (np.
+`jemiola.twoja-domena.pl`) wskazujący na adres IPv4 serwera. Jeśli serwer ma
+IPv6, także rekord **AAAA**. Sprawdzenie: `dig +short jemiola.twoja-domena.pl`
+ma zwrócić IP serwera, zanim uruchomisz Caddy (inaczej certyfikat się nie
+wystawi, a Let's Encrypt po kilku nieudanych próbach blokuje na godzinę).
+
+### 2. Serwer: Docker i zapora
 
 ```
-docker compose exec -T db pg_dump -U labelstudio labelstudio > backup.sql
+sudo apt update && sudo apt upgrade -y
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker $USER        # potem wyloguj się i zaloguj ponownie
+sudo ufw allow OpenSSH && sudo ufw allow 80/tcp && sudo ufw allow 443/tcp && sudo ufw enable
 ```
 
-Do tego katalog `files/` i, jeśli używasz importu w przeglądarce, wolumen
-`jemiola-labeler_lsdata` (wgrane pliki i klucz `SECRET_KEY` w `.env` wewnątrz
-wolumenu).
+Uwaga: porty publikowane przez Dockera omijają reguły `ufw`. Tutaj publiczne
+są tylko 80 i 443 (Caddy), a Label Studio słucha na 127.0.0.1, więc to nie
+szkodzi.
+
+### 3. Kod
+
+Repozytorium jest prywatne, więc serwer potrzebuje klucza tylko do odczytu
+(deploy key):
+
+```
+ssh-keygen -t ed25519 -N "" -f ~/.ssh/jemiola_deploy -C jemiola-deploy
+cat ~/.ssh/jemiola_deploy.pub
+# GitHub: repo -> Settings -> Deploy keys -> Add deploy key (bez "Allow write access")
+cat >> ~/.ssh/config <<'CFG'
+Host github-jemiola
+  HostName github.com
+  IdentityFile ~/.ssh/jemiola_deploy
+CFG
+git clone git@github-jemiola:<konto>/jemiola-labeler.git && cd jemiola-labeler
+```
+
+### 4. Konfiguracja
+
+```
+cp .env.example .env && chmod 600 .env
+sed -i "s/^LABEL_STUDIO_ADMIN_PASSWORD=.*/LABEL_STUDIO_ADMIN_PASSWORD=$(openssl rand -hex 16)/" .env
+sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 24)/" .env
+nano .env
+```
+
+W `.env` ustaw:
+- `LABEL_STUDIO_ADMIN_EMAIL`: prawdziwy adres (to login administratora),
+- `LABEL_STUDIO_HOST=https://jemiola.twoja-domena.pl`,
+- `DOMAIN=jemiola.twoja-domena.pl`.
+
+Hasło administratora odczytasz z `.env` i zmienisz po pierwszym logowaniu.
+Konto administratora powstaje przy pierwszym starcie. Nie sprawdzałem, czy
+późniejsza zmiana e-maila lub hasła w `.env` zmienia istniejące konto, więc
+hasło zmieniaj w interfejsie (Account & Settings).
+
+### 5. Start
+
+```
+scripts/start.sh public
+docker compose --profile public logs caddy | grep -i certificate
+```
+
+Otwórz `https://jemiola.twoja-domena.pl`, zaloguj się, załóż projekt
+z [jemiola-polygon.xml](config/labeling/jemiola-polygon.xml) i zaproś osoby
+(**Organization → Invite people**).
+
+### 6. Zdjęcia
+
+Duże zbiory wysyłaj do `files/<obszar>/` przez `rsync` zamiast importu
+w przeglądarce (wznawianie po zerwaniu, bez limitu rozmiaru wysyłki):
+
+```
+rsync -avP --chmod=D755,F644 ./zdjecia/aoi1/ uzytkownik@serwer:jemiola-labeler/files/aoi1/
+```
+
+Potem w projekcie **Local files** ze ścieżką `/label-studio/files/aoi1`
+i **Sync** (patrz „Projekt do oznaczania”). Pliki muszą być czytelne dla
+wszystkich (`F644`), bo kontener Label Studio działa jako inny użytkownik.
+
+### 7. Kopia zapasowa i aktualizacje
+
+```
+crontab -e
+0 3 * * * /home/<uzytkownik>/jemiola-labeler/scripts/backup.sh >> /home/<uzytkownik>/jemiola-labeler/backups/backup.log 2>&1
+```
+
+[scripts/backup.sh](scripts/backup.sh) zapisuje do `backups/` zrzut bazy
+i archiwum wolumenu Label Studio (wgrane pliki, klucz `SECRET_KEY`) i zostawia
+14 ostatnich kopii. Kopie leżą na tym samym serwerze, więc co jakiś czas
+ściągnij je do siebie (`rsync -avP serwer:jemiola-labeler/backups/ ...`).
+Zdjęcia z `files/` masz u siebie jako oryginały.
+
+Aktualizacja kodu: `git pull && scripts/start.sh public`. Przed zmianą
+`LABEL_STUDIO_VERSION` zrób kopię: nowa wersja Label Studio migruje bazę
+przy starcie i nie da się tego cofnąć bez kopii.
+
+### Odtworzenie z kopii
+
+```
+scripts/stop.sh
+docker volume rm jemiola-labeler_pgdata jemiola-labeler_lsdata
+docker compose up -d db && sleep 10
+gunzip -c backups/<data>_db.sql.gz | docker compose exec -T db psql -U labelstudio labelstudio
+docker run --rm -i -v jemiola-labeler_lsdata:/data alpine:3 tar xzf - -C /data < backups/<data>_lsdata.tar.gz
+scripts/start.sh public
+```
+
+Odtwarzanie nie było jeszcze sprawdzane.
 
 ## Inne formaty danych (plan)
 
@@ -232,6 +328,7 @@ Dlatego:
 | `measure` | `.sh` uruchomiony | `.bat` + `.ps1` nieuruchamiane |
 | `export_yolo.py` | uruchomiony: obrazy z `files/`, import w przeglądarce, tryb `--json`; obrysy `seg` i `det` (sprawdzone walidatorem etykiet Ultralytics) | nieuruchamiany |
 | Profil `public` (Caddy) | nieuruchamiany | nieuruchamiany |
+| `backup.sh` | uruchomiony (zrzut bazy + archiwum wolumenu); odtwarzanie niesprawdzone | brak wersji `.bat` |
 
 Na Linuksie sprawdzone zostały też:
 - logowanie,
