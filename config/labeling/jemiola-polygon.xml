@@ -1,0 +1,42 @@
+<!--
+  Obrysy kep jemioly pod YOLO-seg (Settings -> Labeling Interface -> Code).
+  Z tych samych obrysow eksport robi tez ramki (YOLO detect).
+
+  Kolejnosc etykiet w <PolygonLabels> = indeksy klas YOLO (0, 1, ...).
+  Nie zmieniaj kolejnosci po rozpoczeciu oznaczania, nowe klasy dopisuj
+  na koncu. Te same nazwy musza byc w narzedziach SAM ponizej.
+
+  Narzedzia SAM (punkt, ramka) dzialaja tylko z podlaczonym modelem SAM
+  (Settings -> Model, patrz README). Bez niego obrysowujesz recznie.
+  Punkty i ramki SAM nie trafiaja do eksportu - liczy sie tylko obrys.
+-->
+<View>
+  <Header value="Jeden obrys na jedną kępę. Zlane kępy: osobno, jeśli da się je rozdzielić, inaczej jeden obrys. Kępa ucięta krawędzią zdjęcia: obrysuj widoczną część. Zdjęcie bez jemioły: zatwierdź bez obrysów."/>
+  <Image name="image" value="$image" zoom="true" zoomControl="true" rotateControl="false"
+         brightnessControl="true" contrastControl="true"/>
+
+  <PolygonLabels name="label" toName="image" strokeWidth="2" opacity="0.25"
+                 pointSize="small" pointStyle="circle">
+    <Label value="jemiola" background="#ff00cc" hotkey="1"/>
+    <Label value="jemiola_martwa" background="#00e5ff" hotkey="2"/>
+  </PolygonLabels>
+
+  <!-- SAM: kliknij w kepe (Alt+klik = punkt "to nie jest kepa") albo narysuj ramke. -->
+  <KeyPointLabels name="sam_punkt" toName="image" smart="true" smartOnly="true">
+    <Label value="jemiola" background="#ff00cc"/>
+    <Label value="jemiola_martwa" background="#00e5ff"/>
+  </KeyPointLabels>
+  <RectangleLabels name="sam_ramka" toName="image" smart="true" smartOnly="true">
+    <Label value="jemiola" background="#ff00cc"/>
+    <Label value="jemiola_martwa" background="#00e5ff"/>
+  </RectangleLabels>
+
+  <!-- Przy zaznaczonym obrysie: oznaczenie watpliwe (eksport je liczy, raport podaje ile ich jest). -->
+  <Choices name="pewnosc" toName="image" perRegion="true" visibleWhen="region-selected" choice="single">
+    <Choice value="niepewne"/>
+  </Choices>
+  <!-- Dla calego zdjecia. -->
+  <Choices name="obraz" toName="image" choice="multiple" showInline="true">
+    <Choice value="do konsultacji"/>
+  </Choices>
+</View>

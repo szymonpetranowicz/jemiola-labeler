@@ -1,0 +1,20 @@
+# SAM na karcie NVIDIA (razem z compose.sam.yml; scripts/start.sh sam-gpu).
+# Wymaga NVIDIA Container Toolkit (Linux) albo Docker Desktop z WSL 2 i
+# sterownikiem NVIDIA (Windows). PyTorch dla CUDA 13.2: `nvidia-smi` musi pokazywac "CUDA Version" >= 13.2.
+
+services:
+  sam:
+    build:
+      args:
+        TORCH_INDEX: https://download.pytorch.org/whl/cu132
+    image: jemiola-labeler-sam:cu132
+    environment:
+      SAM_MODEL: ${SAM_MODEL:-sam2.1_b.pt}
+      SAM_DEVICE: cuda
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

@@ -1,0 +1,36 @@
+# Dodatek: model SAM do wspomaganego obrysowywania (ML backend Label Studio).
+# Uruchamiany przez scripts/start.sh sam (CPU) albo sam-gpu (karta NVIDIA,
+# dodatkowo compose.sam-gpu.yml). W projekcie: Settings -> Model ->
+# Connect Model, URL http://sam:9090, wlacz "Interactive preannotations".
+
+services:
+  label-studio:
+    environment:
+      # Label Studio domyslnie nie laczy sie z modelami pod adresami
+      # prywatnymi, a kontener "sam" ma adres w sieci Dockera. Wylaczone tylko
+      # w tym trybie. Kazdy, kto moze edytowac ustawienia projektu, moze wtedy
+      # wskazac jako model dowolny adres w sieci serwera - patrz README.
+      ML_BLOCK_LOCAL_IP: "false"
+
+  sam:
+    build:
+      context: ./sam
+      args:
+        TORCH_INDEX: https://download.pytorch.org/whl/cpu
+    image: jemiola-labeler-sam:cpu
+    restart: unless-stopped
+    environment:
+      # Na CPU najmniejszy model; na GPU compose.sam-gpu.yml zmienia na wiekszy.
+      SAM_MODEL: ${SAM_MODEL:-sam2.1_t.pt}
+      SAM_DEVICE: cpu
+      # Uproszczenie obrysu w pikselach (wieksze = mniej wierzcholkow).
+      SAM_SIMPLIFY_PX: ${SAM_SIMPLIFY_PX:-1.5}
+    volumes:
+      # Obrazy czytane wprost z dysku (bez tokenu Label Studio), tylko do odczytu.
+      - ./files:/data/files:ro
+      - lsdata:/data/ls:ro
+      - samweights:/weights
+    # Bez portu na hoscie: Label Studio laczy sie przez siec Dockera.
+
+volumes:
+  samweights:

@@ -1,0 +1,79 @@
+# Label Studio do oznaczania danych pod modele YOLO.
+#
+#   lokalnie:   docker compose up -d            -> http://localhost:8080
+#   publicznie: docker compose --profile public up -d   (Caddy + HTTPS, patrz README)
+#
+# Wolumeny nazwane (nie katalogi z hosta) dla bazy i danych Label Studio:
+# dzialaja tak samo na Linuksie i Docker Desktop (Windows), bez problemow
+# z prawami do plikow (kontener Label Studio pracuje jako uid 1001).
+
+name: jemiola-labeler
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-labelstudio}
+      POSTGRES_USER: ${POSTGRES_USER:-labelstudio}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?ustaw POSTGRES_PASSWORD w .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  label-studio:
+    image: heartexlabs/label-studio:${LABEL_STUDIO_VERSION:-1.23.2}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DJANGO_DB: default
+      POSTGRE_NAME: ${POSTGRES_DB:-labelstudio}
+      POSTGRE_USER: ${POSTGRES_USER:-labelstudio}
+      POSTGRE_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRE_HOST: db
+      POSTGRE_PORT: "5432"
+      # Adres, pod ktorym uzytkownicy otwieraja narzedzie (linki, CSRF).
+      LABEL_STUDIO_HOST: ${LABEL_STUDIO_HOST:-http://localhost:8080}
+      CSRF_TRUSTED_ORIGINS: ${LABEL_STUDIO_HOST:-http://localhost:8080}
+      # Pierwsze konto administratora, zakladane przy starcie.
+      LABEL_STUDIO_USERNAME: ${LABEL_STUDIO_ADMIN_EMAIL:?ustaw LABEL_STUDIO_ADMIN_EMAIL w .env}
+      LABEL_STUDIO_PASSWORD: ${LABEL_STUDIO_ADMIN_PASSWORD:?ustaw LABEL_STUDIO_ADMIN_PASSWORD w .env}
+      # Rejestracja tylko z linku zaproszenia (Organization -> Invite people).
+      LABEL_STUDIO_DISABLE_SIGNUP_WITHOUT_LINK: "true"
+      # Obrazy z katalogu ./files (Local Storage w ustawieniach projektu).
+      LABEL_STUDIO_LOCAL_FILES_SERVING_ENABLED: "true"
+      LABEL_STUDIO_LOCAL_FILES_DOCUMENT_ROOT: /label-studio/files
+    volumes:
+      - lsdata:/label-studio/data
+      - ./files:/label-studio/files:ro
+    ports:
+      # Domyslnie tylko z tej maszyny. Na serwerze ruch idzie przez Caddy.
+      - "${LABEL_STUDIO_BIND:-127.0.0.1}:${LABEL_STUDIO_PORT:-8080}:8080"
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["public"]
+    restart: unless-stopped
+    depends_on:
+      - label-studio
+    environment:
+      DOMAIN: ${DOMAIN:-}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./config/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+
+volumes:
+  pgdata:
+  lsdata:
+  caddydata:
+  caddyconfig:

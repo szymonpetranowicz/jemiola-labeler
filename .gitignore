@@ -1,0 +1,6 @@
+.env
+files/*
+!files/.gitkeep
+measurements/*
+!measurements/.gitkeep
+export/

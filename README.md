@@ -1,0 +1,243 @@
+# jemiola-labeler
+
+Oznaczanie danych do trenowania modeli YOLO: [Label Studio](https://labelstud.io)
+1.23.2 z bazą PostgreSQL w Dockerze, konta dla kilku osób, opcjonalnie HTTPS
+przez Caddy. Własny skrypt eksportu do zbioru YOLO z podziałem train/val po
+obszarach.
+
+Na start: zwykłe zdjęcia (JPG/PNG) i obrysy kęp (wielokąty), z których eksport
+robi zbiór YOLO-seg albo zwykłe ramki. Obrysowywanie przyspiesza opcjonalny
+model SAM: klik w kępę daje gotowy obrys. Docelowo dojdą dane wielospektralne
+i LiDAR (patrz „Inne formaty danych” na końcu).
+
+## Wymagania
+
+- Docker z Compose v2 (Linux: Docker Engine, Windows: Docker Desktop z WSL 2),
+- Python 3.9+ tylko do skryptu eksportu (bez dodatkowych pakietów),
+- około 0,5 GB na obrazy Dockera i ~300 MB RAM w spoczynku,
+- opcjonalnie dla SAM: kilka GB na obraz Dockera (wymiary w „Wspomaganie SAM”),
+  na GPU karta NVIDIA ze sterownikiem obsługującym CUDA 13.2.
+
+## Uruchomienie
+
+1. Skopiuj `.env.example` do `.env` i ustaw e-mail i hasło administratora
+   oraz hasło bazy.
+2. Uruchom:
+
+   | Linux | Windows |
+   |---|---|
+   | `scripts/start.sh` | `scripts\start.bat` |
+   | `scripts/start.sh sam-gpu` (z SAM na karcie) | `scripts\start.bat sam-gpu` |
+   | `scripts/stop.sh` | `scripts\stop.bat` |
+
+   Argumenty: `public` (Caddy z HTTPS), `sam` (SAM na CPU), `sam-gpu`.
+   Można je łączyć, np. `start.sh public sam`.
+
+3. Otwórz http://localhost:8080 i zaloguj się kontem z `.env`.
+
+Konto administratora powstaje przy pierwszym starcie. Dane (baza, oznaczenia,
+wgrane pliki) leżą w wolumenach Dockera `jemiola-labeler_pgdata` i
+`jemiola-labeler_lsdata`. `stop` ich nie usuwa. Kontenery mają
+`restart: unless-stopped`, więc po restarcie komputera wstają same, o ile nie
+zostały zatrzymane skryptem `stop`.
+
+## Użytkownicy
+
+Rejestracja bez zaproszenia jest wyłączona. Nowe osoby dodajesz przez
+**Organization → Invite people**: link zaproszenia wysyłasz samodzielnie
+(np. mailem).
+
+## Projekt do oznaczania
+
+1. **Create Project**, nazwa, potem **Labeling Setup → Custom template → Code**
+   i wklej [config/labeling/jemiola-polygon.xml](config/labeling/jemiola-polygon.xml)
+   (obrysy). [yolo-bbox.xml](config/labeling/yolo-bbox.xml) to wariant
+   zapasowy z samymi ramkami. Kolejność etykiet to indeksy klas YOLO (0, 1, …).
+   Po rozpoczęciu oznaczania nowe klasy dopisuj tylko na końcu, a w konfiguracji
+   z obrysami także w narzędziach SAM (te same nazwy).
+2. Obrazy: dwie drogi.
+   - **Katalog `files/` (zalecane przy większej liczbie zdjęć).** Wrzuć zdjęcia
+     do `files/<obszar>/`, np. `files/aoi1/`, `files/aoi2/`. W projekcie:
+     **Settings → Cloud Storage → Add Source Storage → Local files**, ścieżka
+     `/label-studio/files/aoi1`, włącz *Treat every bucket object as a source
+     file*, zapisz i kliknij **Sync**. Jeden storage na obszar. Katalog
+     `files/` jest podpięty tylko do odczytu, a obrazy nie są kopiowane do bazy.
+   - **Import w przeglądarce.** Działa, ale pliki trafiają do wolumenu Label
+     Studio i nie mają przypisanego obszaru (wszystkie idą do `train`).
+3. Oznaczanie: jeden obrys na jedną kępę (klawisz `1` = `jemiola`,
+   `2` = `jemiola_martwa`, potem klikanie wierzchołków). Zasady są też w
+   nagłówku nad zdjęciem. Obraz bez obiektów zatwierdź bez obrysów: to
+   przykład tła, którego model też potrzebuje. **Skip** wyklucza obraz ze
+   zbioru.
+4. Wątpliwości: przy zaznaczonym obrysie można wybrać **niepewne**, a dla
+   całego zdjęcia **do konsultacji**. Eksport podaje ich liczbę i numery zadań,
+   a `--skip-flagged` pomija zdjęcia do konsultacji.
+
+### Dlaczego obrysy, a nie ramki
+
+Z obrysów da się policzyć zarówno liczbę kęp, jak i ich powierzchnię (udział
+jemioły w koronie, w pikselu zdjęcia lotniczego czy satelitarnego). Ramka
+zawyża powierzchnię nieregularnej kępy, a nakładające się ramki liczą ten sam
+obszar dwa razy. Ramki eksport robi z obrysów automatycznie (`--task det`),
+więc jedno oznaczanie wystarcza do obu wariantów modelu.
+
+## Wspomaganie SAM
+
+SAM (Segment Anything, wersja z pakietu Ultralytics) robi obrys z jednego
+kliknięcia albo ramki. Działa jako osobny kontener (`sam/`), uruchamiany
+tylko na życzenie:
+
+1. `scripts/start.sh sam-gpu` (karta NVIDIA) albo `scripts/start.sh sam` (CPU).
+   Pierwszy start buduje obraz i pobiera wagi modelu do wolumenu
+   `jemiola-labeler_samweights`.
+2. W projekcie: **Settings → Model → Connect Model**, URL `http://sam:9090`,
+   włącz **Interactive preannotations**, zapisz.
+3. Przy oznaczaniu włącz **Auto-Annotation** (przełącznik nad zdjęciem),
+   wybierz narzędzie SAM (punkt albo ramka) i etykietę, kliknij w kępę.
+   Alt+klik dodaje punkt „to nie jest kępa”. Obrys pojawia się jako zwykły
+   wielokąt: popraw wierzchołki i zatwierdź. Punkty i ramki SAM nie trafiają
+   do eksportu.
+
+Modele (`SAM_MODEL` w `.env`): domyślnie `sam2.1_t.pt` na CPU i
+`sam2.1_b.pt` na GPU. `SAM_SIMPLIFY_PX` steruje liczbą wierzchołków obrysu.
+
+Pomiary z 09.12.2026 na sztucznym zdjęciu z kępą (czas odpowiedzi Label
+Studio na kliknięcie, z odczytem pliku):
+
+| Wariant | Obraz Dockera | RAM | Pierwszy klik na zdjęciu (1600×1200 / 20 Mpx) | Kolejne kliki |
+|---|---|---|---|---|
+| GPU, RTX 4080, `sam2.1_b` | 10,1 GB | ~1,1 GiB + ~1,2 GiB VRAM | ~0,15 s / 0,17 s | ~0,15–0,2 s |
+| CPU, 32 rdzenie, `sam2.1_t` | 2,6 GB | ~0,9 GiB | ~0,5 s / 0,6 s | ~0,1–0,25 s |
+| CPU ograniczony do 2 rdzeni, `sam2.1_t` | 2,6 GB | ~0,9 GiB | ~3 s / 2,8 s | ~0,4 s |
+
+Pierwszy klik na nowym zdjęciu liczy cechy całego obrazu, kolejne na tym
+samym zdjęciu korzystają z nich. Na serwerze z 1–2 GB RAM SAM się nie
+zmieści: potrzeba ~1 GB więcej niż samo Label Studio.
+
+**Bezpieczeństwo:** w trybie SAM Label Studio ma wyłączoną blokadę adresów
+lokalnych dla modeli (`ML_BLOCK_LOCAL_IP=false`), bo kontener `sam` ma adres
+w sieci Dockera. Każdy, kto może edytować ustawienia projektu, może wtedy
+wskazać jako model dowolny adres w sieci serwera. Lokalnie to bez znaczenia,
+ale na publicznym serwerze dawaj uprawnienia tylko zaufanym osobom albo
+uruchamiaj SAM tylko na własnym komputerze. `start` bez `sam` usuwa kontener
+SAM i przywraca blokadę.
+
+**Licencja:** Ultralytics jest na licencji AGPL-3.0. Do ustalenia, zanim
+narzędzie albo modele trafią poza nasz zespół.
+
+## Eksport do YOLO
+
+Wbudowany eksport YOLO w Label Studio 1.23 przy tej konfiguracji gubi nazwy
+plików i nie kopiuje obrazów z `files/`. Dlatego służy do tego
+[scripts/export_yolo.py](scripts/export_yolo.py):
+
+```
+# token: Account & Settings -> Personal Access Token -> Create
+export LS_TOKEN=...            # Windows (cmd): set LS_TOKEN=...
+python3 scripts/export_yolo.py --project 1 --val aoi2
+```
+
+`--project` to numer z adresu `/projects/<numer>`. Wynik trafia do
+`export/projekt-<numer>-seg/` (albo `-det` z `--task det`):
+
+```
+images/{train,val}/  labels/{train,val}/  classes.txt  data.yaml
+```
+
+`data.yaml` można od razu podać do treningu Ultralytics (`data=...`).
+
+- **Format (`--task`):** `seg` (domyślny przy obrysach) zapisuje wielokąty
+  w formacie YOLO-seg, a ramki zamienia na czworokąty. `det` zapisuje ramki,
+  z obrysów bierze ramkę otaczającą.
+
+- **Podział train/val** idzie po obszarach (pierwszy katalog w `files/`), nie
+  po pojedynczych zdjęciach. Zdjęcia z jednego obszaru są do siebie podobne,
+  więc losowy podział zawyżyłby wynik walidacji.
+- **Nazwy plików** mają prefiks obszaru (`aoi1__DJI_0042.jpg`), więc zdjęcia
+  o tej samej nazwie z różnych obszarów się nie nadpiszą.
+- **Kilka oznaczeń jednego zdjęcia:** brane jest najnowsze nieanulowane.
+- **Bez dostępu do API:** `--json eksport.json` czyta plik z *Export → JSON*.
+  Działa tylko dla obrazów z `files/`.
+
+## Pomiar zużycia
+
+```
+scripts/measure.sh [czas_s=300] [co_ile_s=5] [etykieta]      # Linux
+scripts\measure.bat [czas_s=300] [co_ile_s=5] [etykieta]     # Windows
+```
+
+Zapisuje próbki CPU i RAM kontenerów do `measurements/<data>_<etykieta>.csv`
+oraz podsumowanie (średnia i maksimum na kontener, RAM łącznie, rozmiary obrazów
+i wolumenów) do `.txt`. Warto zmierzyć bezczynność i realną sesję oznaczania,
+np. `measure.sh 1800 10 oznaczanie-3-osoby`.
+
+Pomiary z 09.12.2026 (Linux, 32 rdzenie, pusta baza):
+
+| Scenariusz | Label Studio CPU / RAM | Postgres CPU / RAM | RAM razem |
+|---|---|---|---|
+| Bezczynność, 60 s | ~0% / 255 MiB | ~0,4% / 44 MiB | ~300 MiB |
+| 2 pętle bez przerw, ~24 zapytania/s, 60 s | ~140% / 271 MiB | ~42% / 52 MiB | ~323 MiB |
+
+Drugi scenariusz to obciążenie syntetyczne, znacznie większe niż kilka osób
+oznaczających ręcznie (zapytanie co kilka sekund na osobę). RAM jest prawie
+stały, a CPU skaluje się z liczbą zapytań. Wstępny wniosek: serwer z 1 vCPU
+i 1 GB RAM powinien wystarczyć dla kilku osób, a 2 GB daje zapas na eksporty
+i aktualizacje. Do potwierdzenia pomiarem prawdziwej sesji.
+
+Obrazy Dockera zajmują ok. 361 MiB (Label Studio) i 113 MiB (Postgres).
+Miejsce na dysku rośnie głównie ze zdjęciami w `files/`.
+
+## Hosting publiczny
+
+1. Serwer z Dockerem, domena wskazująca na jego IP, otwarte porty 80 i 443.
+2. W `.env`: `DOMAIN=labeler.twoja-domena.pl`,
+   `LABEL_STUDIO_HOST=https://labeler.twoja-domena.pl`, mocne hasła.
+3. `scripts/start.sh public`: Caddy sam pobierze certyfikat Let's Encrypt.
+   Label Studio słucha wtedy nadal tylko na 127.0.0.1, a z zewnątrz ruch
+   przechodzi przez Caddy.
+
+Profil `public` nie był jeszcze uruchamiany na prawdziwej domenie.
+
+## Kopia zapasowa
+
+```
+docker compose exec -T db pg_dump -U labelstudio labelstudio > backup.sql
+```
+
+Do tego katalog `files/` i, jeśli używasz importu w przeglądarce, wolumen
+`jemiola-labeler_lsdata` (wgrane pliki i klucz `SECRET_KEY` w `.env` wewnątrz
+wolumenu).
+
+## Inne formaty danych (plan)
+
+Label Studio wyświetla obrazy, które otwiera przeglądarka (JPG, PNG, WebP).
+Dlatego:
+
+- **Ortofotomapy GeoTIFF:** trzeba je pociąć na kafelki 640×640 z zapisem
+  georeferencji kafelka, żeby ramki dało się potem przeliczyć na współrzędne.
+- **Dane wielospektralne:** trzeba złożyć 3 wybrane pasma w kompozyt
+  (np. RedEdge/NIR/Red) do podglądu. Ramki są wspólne dla wszystkich pasm,
+  a eksport może wtedy wskazywać pełny wielokanałowy plik.
+- **LiDAR:** Label Studio nie oznacza chmur punktów. Da się oznaczać rastry
+  pochodne (model wysokości koron, intensywność) jako obrazy. Do oznaczania
+  bezpośrednio w 3D potrzebne byłoby osobne narzędzie.
+
+## Status sprawdzenia
+
+| Element | Linux | Windows |
+|---|---|---|
+| `docker-compose.yml` | uruchomiony i sprawdzony 09.12.2026 | nieuruchamiany |
+| `start`, `stop` | `.sh` uruchomione, także z `sam` i `sam-gpu` | `.bat` nieuruchamiane |
+| SAM (`compose.sam*.yml`, `sam/`) | CPU i GPU: połączenie z Label Studio, obrys z punktu, ramki, punktu negatywnego | nieuruchamiany |
+| `measure` | `.sh` uruchomiony | `.bat` + `.ps1` nieuruchamiane |
+| `export_yolo.py` | uruchomiony: obrazy z `files/`, import w przeglądarce, tryb `--json`; obrysy `seg` i `det` (sprawdzone walidatorem etykiet Ultralytics) | nieuruchamiany |
+| Profil `public` (Caddy) | nieuruchamiany | nieuruchamiany |
+
+Na Linuksie sprawdzone zostały też:
+- logowanie,
+- blokada rejestracji bez zaproszenia,
+- oznaczanie przez API,
+- konfiguracja `jemiola-polygon.xml` (przyjęta przez Label Studio przy
+  tworzeniu projektu; wygląd w przeglądarce, w tym narzędzia SAM i przełącznik
+  Auto-Annotation, nie był oglądany),
+- tło i podział po obszarach w eksporcie.

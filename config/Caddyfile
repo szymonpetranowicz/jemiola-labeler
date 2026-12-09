@@ -1,0 +1,10 @@
+# HTTPS przed Label Studio (profil "public"). Certyfikat Let's Encrypt
+# zaklada sie sam, gdy DOMAIN wskazuje w DNS na ten serwer, a porty 80/443
+# sa otwarte.
+{$DOMAIN} {
+	encode gzip
+	request_body {
+		max_size 500MB
+	}
+	reverse_proxy label-studio:8080
+}
