@@ -338,3 +338,4 @@ Na Linuksie sprawdzone zostały też:
   tworzeniu projektu; wygląd w przeglądarce, w tym narzędzia SAM i przełącznik
   Auto-Annotation, nie był oglądany),
 - tło i podział po obszarach w eksporcie.
+# jemiola-labeler
